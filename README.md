@@ -396,6 +396,10 @@ This project follows Semantic Versioning.
 - Avoid `latest` in critical systems.
 - Restart container after changing configuration.
 - Monitor modbus_sample_age_seconds to detect stale devices.
+- Since v0.1.5 the image runs as an unprivileged user (UID/GID 65534, `nobody`). The exporter only reads its config
+  file, listens on port 9105 and opens outbound Modbus TCP connections, so it also works with a read-only root
+  filesystem, all capabilities dropped and `no-new-privileges`. The mounted config file must be readable by that user
+  (for example mode `0644`).
 
 ---
 

@@ -2,6 +2,8 @@ module github.com/atrabilis/modbus-exporter
 
 go 1.25.6
 
+toolchain go1.27.5
+
 require (
 	github.com/goburrow/modbus v0.1.0
 	github.com/prometheus/client_model v0.6.3
