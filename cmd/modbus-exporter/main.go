@@ -30,7 +30,17 @@ func main() {
 		false,
 		"Enable debug logging",
 	)
+	showVersion := flag.Bool(
+		"version",
+		false,
+		"Print the version and exit",
+	)
 	flag.Parse()
+
+	if *showVersion {
+		printVersion()
+		return
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
