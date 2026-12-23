@@ -60,6 +60,7 @@ CMD=(
   docker buildx build
   --platform "${PLATFORMS}"
   -t "${IMAGE}:${VERSION}"
+  --build-arg "VERSION=${VERSION}"
   --push
 )
 
