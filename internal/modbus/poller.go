@@ -2,13 +2,13 @@ package modbus
 
 import (
 	"context"
-	"fmt"
 	"log"
+	"net"
+	"strconv"
 	"time"
 
 	"github.com/atrabilis/modbus-exporter/internal/config"
 	"github.com/atrabilis/modbus-exporter/internal/store"
-	gomodbus "github.com/goburrow/modbus"
 )
 
 type Poller struct {
@@ -42,173 +42,100 @@ func (p *Poller) Run(ctx context.Context) {
 	}
 }
 
+// maxUnanswered is how many consecutive reads may stay without reply before the
+// next ones are tried only once, so that a device that is off does not make the
+// poll longer. The retries come back with the first reply.
+const maxUnanswered = 3
+
 func (p *Poller) pollOnce() {
 	for _, dev := range p.cfg.Devices {
-		if dev.Protocol != "modbus-tcp" {
-			continue
-		}
+		p.pollDevice(dev)
+	}
+}
 
-		addr := fmt.Sprintf("%s:%d", dev.Address, dev.Port)
+func (p *Poller) pollDevice(dev config.Device) {
+	addr := net.JoinHostPort(dev.Address, strconv.Itoa(dev.Port))
+	c := newClient(addr, dev.Timeout)
+	defer c.close()
 
-		handler := gomodbus.NewTCPClientHandler(addr)
-		handler.Timeout = dev.Timeout
-		handler.IdleTimeout = 10 * time.Second
+	err := c.connect()
+	for retries := 0; isTimeout(err) && retries < dev.Retries(); retries++ {
+		err = c.connect()
+	}
+	if err != nil {
+		log.Printf("modbus: device=%s addr=%s connect error: %v", dev.Name, addr, err)
+		return
+	}
+	p.debugf("modbus: device=%s addr=%s connected", dev.Name, addr)
 
-		if err := handler.Connect(); err != nil {
-			log.Printf(
-				"modbus: device=%s addr=%s connect error: %v",
-				dev.Name,
-				addr,
-				err,
-			)
-			continue
-		}
-		if p.debug {
-			log.Printf(
-				"modbus: device=%s addr=%s connected",
-				dev.Name,
-				addr,
-			)
-		}
-		client := gomodbus.NewClient(handler)
+	unanswered := 0
+	for _, slave := range dev.Slaves {
+		p.debugf("modbus: device=%s slave=%d start", dev.Name, slave.SlaveID)
 
-		for _, slave := range dev.Slaves {
-			handler.SlaveId = byte(slave.SlaveID)
+		for _, reg := range slave.Registers {
+			effective := reg.Register - slave.Offset
+			p.debugf("modbus: device=%s slave=%d register=%d effective=%d words=%d function=%d",
+				dev.Name, slave.SlaveID, reg.Register, effective, reg.Words, reg.FunctionCode)
 
-			if p.debug {
-				log.Printf(
-					"modbus: device=%s slave=%d start",
-					dev.Name,
-					slave.SlaveID,
-				)
+			// config.Load leaves only registers that fit in a request.
+			read := func() ([]byte, error) {
+				return c.read(byte(slave.SlaveID), byte(reg.FunctionCode), uint16(effective), uint16(reg.Words))
 			}
-
-			for _, reg := range slave.Registers {
-				effective := reg.Register - slave.Offset
-				if effective < 0 {
-					log.Printf(
-						"modbus: device=%s slave=%d register=%d offset=%d -> negative effective address",
-						dev.Name,
-						slave.SlaveID,
-						reg.Register,
-						slave.Offset,
-					)
-					continue
-				}
-
-				if p.debug {
-					log.Printf(
-						"modbus: device=%s slave=%d register=%d effective=%d words=%d function=%d",
-						dev.Name,
-						slave.SlaveID,
-						reg.Register,
-						effective,
-						reg.Words,
-						reg.FunctionCode,
-					)
-				}
-
-				var raw []byte
-				var err error
-
-				switch reg.FunctionCode {
-				case 3:
-					raw, err = client.ReadHoldingRegisters(
-						uint16(effective),
-						uint16(reg.Words),
-					)
-				case 4:
-					raw, err = client.ReadInputRegisters(
-						uint16(effective),
-						uint16(reg.Words),
-					)
-				default:
-					continue
-				}
-
-				if err != nil {
-					log.Printf(
-						"modbus: read error device=%s slave=%d register=%d: %v",
-						dev.Name,
-						slave.SlaveID,
-						reg.Register,
-						err,
-					)
-					continue
-				}
-
-				if reg.Datatype == "UTF8" || reg.Datatype == "UTF-8" || reg.Datatype == "STRING" {
-					decoded := UTF8(raw)
-					if p.debug {
-						log.Printf(
-							"modbus: device=%s slave=%d register=%d name=%s value=%q (UTF8)",
-							dev.Name,
-							slave.SlaveID,
-							reg.Register,
-							reg.Name,
-							decoded,
-						)
-					}
-					p.store.Set(store.Sample{
-						Value:        1,
-						Timestamp:    time.Now().UTC(),
-						Device:       dev.Name,
-						SlaveID:      slave.SlaveID,
-						SlaveName:    slave.Name,
-						Register:     reg.Register,
-						Name:         reg.Name,
-						Unit:         reg.Unit,
-						IpAddress:    dev.Address,
-						ModuleNumber: reg.Flags.ModuleNumber,
-						ModuleLabel:  reg.Flags.ModuleLabel,
-						StringValue:  &decoded,
-					})
-					continue
-				}
-
-				value, ok := decode(reg.Datatype, raw)
-				if !ok {
-					log.Printf(
-						"modbus: unsupported datatype device=%s slave=%d register=%d datatype=%s",
-						dev.Name,
-						slave.SlaveID,
-						reg.Register,
-						reg.Datatype,
-					)
-					continue
-				}
-
-				value *= reg.Gain
-
-				if p.debug {
-					log.Printf(
-						"modbus: device=%s slave=%d register=%d name=%s value=%.6f %s",
-						dev.Name,
-						slave.SlaveID,
-						reg.Register,
-						reg.Name,
-						value,
-						reg.Unit,
-					)
-				}
-
-				p.store.Set(store.Sample{
-					Value:        value,
-					Timestamp:    time.Now().UTC(),
-					Device:       dev.Name,
-					SlaveID:      slave.SlaveID,
-					SlaveName:    slave.Name,
-					Register:     reg.Register,
-					Name:         reg.Name,
-					Unit:         reg.Unit,
-					IpAddress:    dev.Address,
-					ModuleNumber: reg.Flags.ModuleNumber,
-					ModuleLabel:  reg.Flags.ModuleLabel,
-				})
+			raw, err := read()
+			for retries := 0; retryable(err) && unanswered < maxUnanswered && retries < dev.Retries(); retries++ {
+				raw, err = read()
 			}
+			if isNoReply(err) {
+				unanswered++
+			} else {
+				unanswered = 0
+			}
+			if err != nil {
+				log.Printf("modbus: read error device=%s slave=%d register=%d: %v", dev.Name, slave.SlaveID, reg.Register, err)
+				continue
+			}
+			p.save(dev, slave, reg, raw)
 		}
+	}
+}
 
-		_ = handler.Close()
+// save decodes the reply of a register and stores it.
+func (p *Poller) save(dev config.Device, slave config.Slave, reg config.Register, raw []byte) {
+	sample := store.Sample{
+		Value:        1,
+		Timestamp:    time.Now().UTC(),
+		Device:       dev.Name,
+		SlaveID:      slave.SlaveID,
+		SlaveName:    slave.Name,
+		Register:     reg.Register,
+		Name:         reg.Name,
+		Unit:         reg.Unit,
+		IpAddress:    dev.Address,
+		ModuleNumber: reg.Flags.ModuleNumber,
+		ModuleLabel:  reg.Flags.ModuleLabel,
+	}
+	if config.IsText(reg.Datatype) {
+		decoded := UTF8(raw)
+		sample.StringValue = &decoded
+		p.debugf("modbus: device=%s slave=%d register=%d name=%s value=%q (UTF8)",
+			dev.Name, slave.SlaveID, reg.Register, reg.Name, decoded)
+	} else {
+		value, ok := decode(reg.Datatype, raw)
+		if !ok {
+			log.Printf("modbus: unsupported datatype device=%s slave=%d register=%d datatype=%s",
+				dev.Name, slave.SlaveID, reg.Register, reg.Datatype)
+			return
+		}
+		sample.Value = value * reg.Gain
+		p.debugf("modbus: device=%s slave=%d register=%d name=%s value=%.6f %s",
+			dev.Name, slave.SlaveID, reg.Register, reg.Name, sample.Value, reg.Unit)
+	}
+	p.store.Set(sample)
+}
+
+func (p *Poller) debugf(format string, args ...any) {
+	if p.debug {
+		log.Printf(format, args...)
 	}
 }
 

@@ -32,6 +32,7 @@ This image is published as a multi-architecture Docker manifest since v0.1.1 and
 - Prometheus `/metrics` endpoint
 - `/health` endpoint for liveness
 - Structured labels for devices and registers
+- Late or foreign replies are discarded, reads without reply are sent again, and closed connections are opened again
 - Docker-ready
 
 ---
@@ -146,8 +147,15 @@ More detailed example:
 # This configuration defines how Modbus devices are polled
 # and how their registers are exposed as Prometheus metrics.
 #
-# The exporter assumes the configuration is correct and does not
-# attempt to infer offsets, datatypes, or scaling automatically.
+# The exporter does not infer offsets, datatypes, or scaling. What cannot be
+# polled is logged at start ("config: ...; skipped") and left out.
+
+# Per device:
+# - port            : defaults to 502
+# - timeout         : wait for a connection or a reply, defaults to 1s
+# - timeout_retries : how many times a read without reply is sent again,
+#                     defaults to 1. Retries stop after three reads in a row
+#                     without reply, until the device answers again.
 
 
 # Supported datatypes (case-sensitive):
@@ -193,13 +201,12 @@ More detailed example:
 #     * 1 word  -> U8, U16, S16
 #     * 2 words -> U32, S32, U32LE, F32*
 #     * 4 words -> U64BE, S64BE, F64BE
-# - Mismatched word counts may result in incorrect values.
+# - Registers with fewer words than their datatype needs are left out.
 
 # UTF8 / UTF-8 / STRING datatype:
 # - UTF8, UTF-8 and STRING registers are read and decoded the same way
-#   (C-style NUL-terminated / padded), but are NOT exported as Prometheus metrics.
-# - Prometheus only supports numeric samples.
-# - These registers may be used for debugging or future metadata endpoints.
+#   (C-style NUL-terminated / padded).
+# - They are exposed as modbus_register_info, with the text in the "value" label.
 
 # Gain:
 # - Gain is applied after decoding the raw register value.
@@ -448,6 +455,8 @@ go test ./...
 ```
 
 `cmd/modbus-exporter/e2e_test.go` builds the exporter, runs it against a fake Modbus TCP device (the server from `github.com/simonvetter/modbus`, a test-only dependency) and scrapes `/metrics`. The output is parsed with Prometheus' own text parser (`github.com/prometheus/common/expfmt`, test-only), so any format error that would make Prometheus reject the scrape fails the test. It covers every datatype used in production, a text register padded with NUL, a text register with `0xFF` padding and control characters, and a device that stops answering (the last value stays and `modbus_sample_age_seconds` keeps growing).
+
+`internal/modbus/client_test.go` checks the Modbus client against servers that answer late, answer with the replies of another client, close the connection or stay silent.
 
 `internal/httpserver/server_test.go` has `FuzzLabelValue`: any label value must produce a line Prometheus accepts and reads back unchanged. Its seeds run with `go test`; to explore further:
 
