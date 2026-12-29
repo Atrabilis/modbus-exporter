@@ -42,9 +42,12 @@ func main() {
 		return
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, problems, err := config.Load(*configPath)
 	if err != nil {
 		log.Fatalf("error loading config: %v", err)
+	}
+	for _, problem := range problems {
+		log.Printf("config: %s; skipped", problem)
 	}
 
 	if *debug {
