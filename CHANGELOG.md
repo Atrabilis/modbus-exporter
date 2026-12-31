@@ -2,6 +2,12 @@
 
 Releases follow [Semantic Versioning](https://semver.org/). Before 1.0.0, MINOR versions may change metrics or configuration.
 
+## Unreleased
+
+### Changed
+
+- A register without `gain` now exposes the number the device sends (`gain: 1`). Before, it was multiplied by 0 and exposed as 0 without any warning. Files that set `gain` are not affected.
+
 ## v0.2.0 (2026-12-29)
 
 Review of the exporter against the Modbus specifications. Metrics and existing configuration files keep working.

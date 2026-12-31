@@ -209,7 +209,7 @@ More detailed example:
 # - They are exposed as modbus_register_info, with the text in the "value" label.
 
 # Gain:
-# - Gain is applied after decoding the raw register value.
+# - Gain is applied after decoding the raw register value. Defaults to 1.
 # - Final value = decoded_value * gain
 # - Use gain to apply scaling factors documented by the vendor.
 
