@@ -80,3 +80,26 @@ devices:
 		t.Errorf("registers kept: %+v", regs)
 	}
 }
+
+func TestGainDefaultsToOne(t *testing.T) {
+	cfg, problems := load(t, `
+devices:
+  - name: a
+    protocol: modbus-tcp
+    address: 10.0.0.1
+    slaves:
+      - slave_id: 1
+        modbus_registers:
+          - {register: 1, function_code: 3, words: 1, datatype: U16}
+          - {register: 2, function_code: 3, words: 1, datatype: U16, gain: 0}
+          - {register: 3, function_code: 3, words: 1, datatype: U16, gain: 0.1}
+`)
+	if len(problems) != 0 {
+		t.Fatalf("problems: %v", problems)
+	}
+	for i, want := range []float64{1, 0, 0.1} {
+		if got := cfg.Devices[0].Slaves[0].Registers[i].Gain; got != want {
+			t.Errorf("register %d: gain = %v, want %v", i+1, got, want)
+		}
+	}
+}

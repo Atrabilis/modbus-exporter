@@ -44,6 +44,18 @@ type Register struct {
 	Flags        RegisterFlag `yaml:"flags,omitempty"`
 }
 
+// UnmarshalYAML makes a register without gain keep the number the device sends,
+// instead of multiplying it by Go's zero value. An explicit "gain: 0" stays 0.
+func (r *Register) UnmarshalYAML(node *yaml.Node) error {
+	type plain Register
+	p := plain{Gain: 1}
+	if err := node.Decode(&p); err != nil {
+		return err
+	}
+	*r = Register(p)
+	return nil
+}
+
 type RegisterFlag struct {
 	ModuleNumber int    `yaml:"module_number,omitempty"`
 	ModuleLabel  string `yaml:"module_label,omitempty"`
